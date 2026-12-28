@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ares Dominion</title>
+<meta name="description" content="A free real-time strategy game about conquering Mars. Gather food, wood, rock and precious metals, build a base, advance through four ages, and command astronauts and war machines or native two-headed monsters.">
+<meta property="og:title" content="Ares Dominion">
+<meta property="og:description" content="A real-time strategy game about conquering Mars. Astronauts and war machines against native two-headed monsters.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://robertorenz.github.io/aoeMars/">
+<meta property="og:image" content="https://robertorenz.github.io/aoeMars/docs/battle.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='18' r='13' fill='%23d4470c'/%3E%3Cpath d='M5 22c6-4 16-4 22 0' stroke='%237f2a05' stroke-width='2.500' fill='none'/%3E%3Cpath d='M16 17V3l9 4-9 4' fill='%2312b5ab' stroke='%23fff' stroke-width='1.500'/%3E%3C/svg%3E">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Big+Shoulders+Display:wght@800;900&display=swap">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body class="loading">
+<canvas id="world" aria-label="Game world"></canvas>
+<canvas id="overlay" aria-hidden="true"></canvas>
+<div id="storm" aria-hidden="true"></div>
+
+<section id="menu" aria-label="New game">
+  <header>
+    <h1>Ares Dominion</h1>
+    <p>Land on Mars. Mine it, build on it, and take it from whoever is already there.</p>
+  </header>
+  <form id="setup">
+    <fieldset class="sides">
+      <legend>Your side</legend>
+      <label><input type="radio" name="faction" id="f-terra" value="terra" checked><span class="side"><i data-thumb="marine"></i><i data-thumb="mech"></i><b>Terran Expedition</b><small>Astronauts, rovers and war machines. Longer range, tougher towers.</small></span></label>
+      <label><input type="radio" name="faction" id="f-vorr" value="vorr"><span class="side"><i data-thumb="twinmaw"></i><i data-thumb="gemini"></i><b>The Vorr</b><small>Native two-headed beasts. More health, faster, brutal up close.</small></span></label>
+    </fieldset>
+    <div class="opts">
+      <label>Difficulty<select id="level"><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option></select></label>
+      <label>Rivals<select id="rivals"><option value="1" selected>1 rival</option><option value="2">2 rivals</option><option value="3">3 rivals</option></select></label>
+      <label>Map size<select id="size"><option value="small">Small</option><option value="medium" selected>Medium</option><option value="large">Large</option></select></label>
+      <label>Map view<select id="reveal"><option value="fog" selected>Unexplored</option><option value="explored">Explored</option></select></label>
+      <label class="seed">Planet number<span><input id="seed" inputmode="numeric" maxlength="9" autocomplete="off"><button type="button" id="reroll" class="plain">Shuffle</button></span></label>
+    </div>
+    <div class="go"><button type="submit" class="primary" id="start">Start landing</button><button type="button" id="resume" class="plain" hidden>Continue saved game</button><button type="button" id="howto" class="plain">How to play</button></div>
+  </form>
+</section>
+
+<div id="hud" hidden>
+  <div id="top" class="plate">
+    <div id="res"></div>
+    <div id="age"><b></b><span><i></i></span></div>
+    <div id="tools"></div>
+  </div>
+  <aside id="brief" class="plate" aria-label="Field briefing"></aside>
+  <div id="news" aria-live="polite"></div>
+  <div id="wonders"></div>
+  <div id="bottom">
+    <div id="cmd" class="plate" aria-label="Commands"></div>
+    <div id="info" class="plate" aria-label="Selection"></div>
+    <div id="mini" class="plate"><canvas id="map" width="400" height="400" aria-label="Minimap"></canvas></div>
+  </div>
+  <div id="tip" class="plate" role="tooltip" hidden></div>
+</div>
+
+<div id="modal" hidden><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="m-title"><h2 id="m-title"></h2><div id="m-body"></div><div id="m-acts"></div></div></div>
+<div id="boot"><b>Ares Dominion</b><span>Preparing the landing site</span></div>
+
+<script src="lib/three.min.js"></script>
+<script src="js/util.js"></script>
+<script src="js/data.js"></script>
+<script src="js/path.js"></script>
+<script src="js/map.js"></script>
+<script src="js/sim.js"></script>
+<script src="js/ai.js"></script>
+<script src="js/models.js"></script>
+<script src="js/render.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
