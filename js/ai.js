@@ -19,6 +19,7 @@
       this.hq = mine.find(b => b.type === 'hq' && b.done) || mine.find(b => b.type === 'hq') || mine[0];
       if (!this.hq && !this.workers.length) return;
       this.home = this.hq || this.workers[0];
+      this.machine = t.faction === 'quorum'; // no food to gather, lives on spare power
       this.hold = {}; // resources being saved for something important
 
       this.advance();
@@ -27,11 +28,16 @@
       this.assign();
       if (s.n % Math.max(1, Math.round(2 * L.tempo)) === 0) { this.trainArmy(); this.studies(); }
       if (s.n % 5 === 0) this.barter();
-      this.fight();
+      this.fight(); this.heroes();
     }
 
     /** Swap a surplus for whatever has run out. */
     barter() {
+      const T = this.t, G0 = this.G; if (!this.hq || this.hq.type !== 'hq') return;
+      if (T.faction === 'terra') { // live on credit: borrow as soon as the last loan is nearly repaid
+        if (T.debt < 60 && G0.time > 40) G0.borrow(T);
+        if (T.age < 1 && T.res.metal >= 170 && T.res.food < (this.hold.food || 120)) G0.trade(T, 'mf');
+      }
       const r = this.t.res, G = this.G, spare = 260 + (this.hold.metal || 0); if (this.t.age < 1 || !this.hq || this.hq.type !== 'hq') return;
       if (r.metal > spare && r.food < 90) G.trade(this.t, 'mf'); else if (r.metal > spare && r.wood < 90) G.trade(this.t, 'mw');
       else if (r.metal < 90 && r.rock > 420) G.trade(this.t, 'rm'); else if (r.metal < 90 && r.wood > 700) G.trade(this.t, 'wm');
@@ -55,23 +61,26 @@
 
     // ---- construction
     construct() {
-      const G = this.G, t = this.t, s = this.s, c = this.count, w = this.workers.length, unfinished = this.mine.filter(b => !b.done);
+      const G = this.G, t = this.t, s = this.s, c = this.count, w = this.workers.length, unfinished = this.mine.filter(b => !b.done && b.type !== 'tube');
       // abandoned foundations first
       for (const b of unfinished) if (!this.workers.some(u => u.order.t === 'build' && u.order.id === b.id)) { const u = this.pick(b.x, b.z); if (u) G.give(u, { t: 'build', id: b.id }); return; }
+      if (this.wire()) return;
       if (unfinished.length >= (w > 20 ? 3 : 2)) return;
       const has = (k, n) => (c[k] || 0) >= n, makers = (c.barracks || 0) + (c.factory || 0);
       // damaged buildings
-      if (s.n % 10 === 0) { const b = this.mine.find(b => b.done && b.type !== 'farm' && b.type !== 'wall' && b.hp < b.max * .6 && G.time - (b.hurt || -99) > 8); if (b && t.res.wood > 60) { const u = this.pick(b.x, b.z); if (u) { G.give(u, { t: 'build', id: b.id }); return; } } }
+      if (s.n % 10 === 0) { const b = this.mine.find(b => b.done && b.type !== 'farm' && b.type !== 'wall' && b.type !== 'tube' && b.hp < b.max * .6 && G.time - (b.hurt || -99) > 8); if (b && t.res.wood > 60) { const u = this.pick(b.x, b.z); if (u) { G.give(u, { t: 'build', id: b.id }); return; } } }
       if (t.cap < M.POP_MAX && t.cap - t.pop < 4 + makers * 2 && !unfinished.some(b => b.type === 'house')) { if (this.put('house', this.home, 6, 1)) return; if (t.cap - t.pop < 2) this.hold.wood = Math.max(this.hold.wood || 0, 40); }
-      if (!has('bio', 1) && w >= 6) { const n = this.nearNode('fruit', 22); if (this.put('bio', n || this.home, 1)) return; }
+      if (!this.machine && !has('bio', 1) && w >= 6) { const n = this.nearNode('fruit', 22); if (this.put('bio', n || this.home, 1)) return; }
       if (w >= 7 && this.dropCheck('wood')) return;
       if (!has('barracks', 1) && w >= 10) { if (this.put('barracks', this.front(8), 1)) return; if (w >= 12) this.hold.wood = Math.max(this.hold.wood || 0, 150); }
+      if (this.power(w, unfinished)) return;
       if (w >= 12 && this.dropCheck('metal')) return;
       if (w >= 17 && t.age > 0 && this.dropCheck('rock')) return;
       if (t.age >= 1) {
         if (!has('factory', 1)) { if (this.put('factory', this.front(9), 1)) return; }
         if (!has('lab', 1) && w >= 18) { if (this.put('lab', this.home, 7, 1)) return; }
         if (!has('tower', t.age) && G.time > 380) { if (this.put('tower', this.front(10), 1)) return; }
+        if (!has('relay', 1) && this.army.length > 6 && t.res.rock > 90) { if (this.put('relay', this.front(15), 1)) return; }
         if (!has('barracks', 2) && w >= 24 && t.res.wood > 260) { if (this.put('barracks', this.front(9), 1)) return; }
       }
       if (t.age >= 2) {
@@ -80,6 +89,28 @@
         if (!this.mine.some(b => b.type === 'hq')) { if (this.put('hq', this.home, 2)) return; }
       }
       if (t.age >= 3 && !has('wonder', 1) && this.L !== M.LEVELS.easy && this.army.length > 14 && G.can(t, B.wonder.cost)) this.put('wonder', this.home, 8, 3);
+    }
+
+    /** Lay tubes to whatever is off the grid, producers first. */
+    wire() {
+      const G = this.G, g = G.grid, t = this.t, loose = this.mine.filter(b => b.type === 'tube' && !b.done);
+      if (loose.length) { if (!this.workers.some(u => u.order.t === 'build' && G.ent(u.order.id) && G.ent(u.order.id).type === 'tube')) { const u = this.pick(loose[0].x, loose[0].z); if (u) loose.forEach((b, i) => G.give(u, { t: 'build', id: b.id }, i > 0)); } return false; }
+      const main = g.main(t.id); if (!main || g.dirty) return false;
+      const rank = { solar: 0, reactor: 0, cell: 1, factory: 2, barracks: 2, tower: 3, lab: 4, relay: 4, bio: 5, depot: 6, house: 7, wonder: 1 };
+      const off = this.mine.filter(b => b.done && rank[b.type] !== undefined && b.net !== main.id && !(b._dry > G.time)).sort((a, b) => rank[a.type] - rank[b.type]);
+      for (const b of off.slice(0, 3)) { const r = g.route(b, rank[b.type] > 4 ? 12 : 26); if (!r || r.length * 2 > t.res.rock) { b._dry = G.time + 15; continue; } const u = this.pick(b.x, b.z); if (u) { g.connect(b, [u]); return true; } }
+      return false;
+    }
+    /** Enough sun for the average day, cells for the night, reactors later. */
+    power(w, unfinished) {
+      const G = this.G, t = this.t, c = this.count, n = k => c[k] || 0; if (unfinished.some(b => b.type === 'solar' || b.type === 'reactor' || b.type === 'cell') && !(this.machine && unfinished.length < 2)) return false;
+      let need = 0; for (const b of this.mine) need += M.POWER[b.type] ? M.POWER[b.type].need || 0 : 0;
+      if (t.age >= 3 && G.can(t, B.wonder.cost)) need += 40;
+      const gap = need - 12 * n('hq') - 30 * n('reactor'), yieldd = 10 * .515 * M.CLIMATE[t.faction].solar, extra = this.machine ? Math.min(30, 3 + w * .55 + t.age * 3) : 0, suns = Math.ceil(Math.max(0, gap) * 1.15 / yieldd + extra);
+      if (t.age >= 2 && gap > 18 && n('reactor') < 2 + (t.age > 2 ? 1 : 0) && this.put('reactor', this.home, 8, 2)) return true;
+      if (n('solar') < suns && w >= (this.machine ? 5 : 9)) { if (this.put('solar', this.home, 4)) return true; if (this.machine && t.age < 2) { this.hold.wood = Math.max(this.hold.wood || 0, 60); this.hold.metal = Math.max(this.hold.metal || 0, 20); } }
+      if (this.L !== M.LEVELS.easy && n('solar') && n('cell') < Math.min(4, Math.ceil(Math.max(0, gap) * 95 / 600)) && t.age > 0 && this.put('cell', this.home, 5)) return true;
+      return false;
     }
 
     /** A point between home and the nearest rival, where military buildings belong. */
@@ -130,8 +161,9 @@
     // ---- economy
     want() {
       const a = this.t.age, r = this.t.res, w = [{ food: .56, wood: .38, metal: .06, rock: 0 }, { food: .42, wood: .29, metal: .22, rock: .07 }, { food: .37, wood: .27, metal: .29, rock: .07 }, { food: .37, wood: .26, metal: .32, rock: .05 }][a];
-      if (this.workers.length < 8 && a === 0) return { food: .7, wood: .3, metal: 0, rock: 0 };
-      const o = { ...w }; for (const k of M.RES) { if (r[k] > 900) o[k] *= .35; else if (r[k] > 500) o[k] *= .7; if (this.hold[k] && r[k] < this.hold[k]) o[k] *= 1.35; if (r[k] < 60 && o[k]) o[k] *= 1.2; }
+      if (this.machine) { w.metal += w.food * .35; w.wood += w.food * .5; w.food = 0; if (this.workers.length < 8 && a === 0) return { food: 0, wood: .85, metal: .15, rock: 0 }; }
+      else if (this.workers.length < 8 && a === 0) return { food: .7, wood: .3, metal: 0, rock: 0 };
+      const o = { ...w }; if (r.rock < 40 && this.workers.length > 9) o.rock += .06; for (const k of M.RES) { if (r[k] > 900) o[k] *= .35; else if (r[k] > 500) o[k] *= .7; if (this.hold[k] && r[k] < this.hold[k]) o[k] *= 1.35; if (r[k] < 60 && o[k]) o[k] *= 1.2; }
       const sum = M.RES.reduce((s, k) => s + o[k], 0); for (const k of M.RES) o[k] /= sum; return o;
     }
     assign() {
@@ -144,6 +176,7 @@
       }
     }
     send(u, res) {
+      if (res === 'food' && this.machine) return false;
       const G = this.G, h = this.home; let best = null, bs = 1e9;
       for (const n of G.nodes) {
         if (n.res !== res || n.id === u.bad) continue; const dh = Math.hypot(n.x - h.x, n.z - h.z); if (dh > (res === 'food' ? 24 : 42)) continue;
@@ -175,11 +208,19 @@
       for (const b of this.mine) {
         if (!b.done || b.queue.length >= this.L.queue || (b.type !== 'barracks' && b.type !== 'factory')) continue;
         const opts = G.trainable(b).filter(k => U[k].age <= t.age && this.ok(U[k].cost)).map(k => {
-          const r = U[k].role; let v = .5 + G.rnd();
+          const r = U[k].role; let v = .5 + G.rnd(); if (U[k].unique) return [t.cap - t.pop >= U[k].pop && !G.hasUnique(t.id, k) ? v + 3 : -9, k];
           if (r === 'melee') v += foe.heavy * .12 + (t.age === 0 ? .5 : 0); if (r === 'ranged') v += foe.infantry * .06 + .3; if (r === 'scout') v += foe.ranged * .07 - scouts * .22; if (r === 'heavy') v += .9; if (r === 'titan') v += 1.8; if (r === 'siege') v += siege < 1 + this.army.length / 9 ? 1.1 : -2;
           return [v, k];
         }).sort((a, b) => b[0] - a[0]);
         if (opts.length && opts[0][0] > 0) G.train(b, opts[0][1]);
+      }
+    }
+    /** Super-units use their ability when enough enemies are close. */
+    heroes() {
+      const G = this.G; for (const u of this.army) {
+        const id = U[u.type].ability; if (!id || id === 'merge' || G.time < u.ready || u.hp <= 0) continue; let n = 0, far = null, fd = 0; G.near(u.x, u.z, 10, (e, d) => { if (e.team >= 0 && e.team !== u.team) { n++; if (d > fd) { fd = d; far = e; } } });
+        if (id === 'driver') { const b = G.blds.find(b => b.team !== u.team && b.type !== 'tube' && b.type !== 'wall' && G.rdist(u.x, u.z, b) < 9); if (b) G.cast(u, b.x, b.z); else if (n > 4) G.cast(u, far.x, far.z); }
+        else if (n > (id === 'fork' ? 6 : 4)) G.cast(u);
       }
     }
     fight() {
@@ -203,7 +244,7 @@
       const G = this.G, sq = this.s.squad.map(id => G.ent(id)); let cx = 0, cz = 0; for (const u of sq) { cx += u.x; cz += u.z; } cx /= sq.length; cz /= sq.length;
       const go = idleOnly ? sq.filter(u => u.order.t === 'idle') : sq; if (!go.length || (idleOnly && go.length < sq.length * .34)) return;
       let best = null, bd = 1e9; const r = this.rival(); if (!r) return;
-      for (const b of G.blds) if (b.team === r.team) { const d = Math.hypot(b.x - cx, b.z - cz) + (b.type === 'wall' ? 30 : b.type === 'farm' ? 15 : 0); if (d < bd) { bd = d; best = b; } }
+      for (const b of G.blds) if (b.team === r.team) { const d = Math.hypot(b.x - cx, b.z - cz) + (b.type === 'wall' || b.type === 'tube' ? 30 : b.type === 'farm' ? 15 : 0); if (d < bd) { bd = d; best = b; } }
       if (best) { const p = G.freeNear(best.x, best.z + best.size / 2 + 1); G.move(go, p.x, p.z, { t: 'amove' }); }
     }
   };

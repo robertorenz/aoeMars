@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <title>Ares Dominion</title>
-<meta name="description" content="A free real-time strategy game about conquering Mars. Gather food, wood, rock and precious metals, build a base, advance through four ages, and command astronauts and war machines or native two-headed monsters.">
+<meta name="description" content="A free real-time strategy game about conquering Mars. Three very different sides, dust storms that cross the map, day and night, and bases that live or die by their power and air.">
 <meta property="og:title" content="Ares Dominion">
-<meta property="og:description" content="A real-time strategy game about conquering Mars. Astronauts and war machines against native two-headed monsters.">
+<meta property="og:description" content="A real-time strategy game about conquering Mars. A mining megacorp, a living cult and a machine council fight over power, air and sunlight.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://robertorenz.github.io/aoeMars/">
 <meta property="og:image" content="https://robertorenz.github.io/aoeMars/docs/battle.jpg">
@@ -29,8 +29,9 @@
   <form id="setup">
     <fieldset class="sides">
       <legend>Your side</legend>
-      <label><input type="radio" name="faction" id="f-terra" value="terra" checked><span class="side"><i data-thumb="marine"></i><i data-thumb="mech"></i><b>Terran Expedition</b><small>Astronauts, rovers and war machines. Longer range, tougher towers.</small></span></label>
-      <label><input type="radio" name="faction" id="f-vorr" value="vorr"><span class="side"><i data-thumb="twinmaw"></i><i data-thumb="gemini"></i><b>The Vorr</b><small>Native two-headed beasts. More health, faster, brutal up close.</small></span></label>
+      <label><input type="radio" name="faction" id="f-terra" value="terra" checked><span class="side"><i data-thumb="marine"></i><i data-thumb="motherlode"></i><b>Helion Extraction</b><small>A mining megacorp on borrowed money. Long range, sharp eyes at night.</small></span></label>
+      <label><input type="radio" name="faction" id="f-vorr" value="vorr"><span class="side"><i data-thumb="twinmaw"></i><i data-thumb="canopy"></i><b>Verdant Covenant</b><small>Two-headed beasts and living ground. Brutal up close, at home in dust storms.</small></span></label>
+      <label><input type="radio" name="faction" id="f-quorum" value="quorum"><span class="side"><i data-thumb="needler"></i><i data-thumb="ninth"></i><b>The Quorum</b><small>Machine minds that need no food. Spare power is income, so sunlight is everything.</small></span></label>
     </fieldset>
     <div class="opts">
       <label>Difficulty<select id="level"><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option></select></label>
@@ -52,6 +53,7 @@
   <aside id="brief" class="plate" aria-label="Field briefing"></aside>
   <div id="news" aria-live="polite"></div>
   <div id="wonders"></div>
+  <div id="say" hidden></div>
   <div id="bottom">
     <div id="cmd" class="plate" aria-label="Commands"></div>
     <div id="info" class="plate" aria-label="Selection"></div>
@@ -68,11 +70,15 @@
 <script src="js/data.js"></script>
 <script src="js/path.js"></script>
 <script src="js/map.js"></script>
+<script src="js/atmos.js"></script>
+<script src="js/grid.js"></script>
 <script src="js/sim.js"></script>
 <script src="js/ai.js"></script>
 <script src="js/models.js"></script>
+<script src="js/models2.js"></script>
 <script src="js/render.js"></script>
 <script src="js/audio.js"></script>
+<script src="js/voice.js"></script>
 <script src="js/ui.js"></script>
 <script src="js/main.js"></script>
 </body>

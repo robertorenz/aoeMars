@@ -13,16 +13,17 @@
       const N = this.N = this.map.N;
       this.rnd = M.rng(o.seed ^ 0x5bd1e995);
       this.ents = new Map(); this.units = []; this.blds = []; this.nodes = []; this.shots = []; this.ev = [];
-      this.occ = new Int32Array(N * N); this.gate = new Int8Array(N * N);
+      this.occ = new Int32Array(N * N); this.gate = new Int8Array(N * N); this.pipe = new Int32Array(N * N); // pipe: flat buildings (fields, tubes) by tile
+      this.bloom = new Uint8Array(N * N); this.burn = new Map(); this.blasts = [];
       this.vis = new Uint8Array(N * N); this.fogOn = o.human >= 0 && o.reveal !== 'all';
       this.time = 0; this.tick = 0; this.nid = 1; this.over = null; this.budget = 0;
-      this.storm = { on: false, t: 200 + this.rnd() * 120 };
       this.HC = (N >> 1) + 1; this.head = new Int32Array(this.HC * this.HC).fill(-1); this.next = new Int32Array(1024);
       this.teams = o.players.map((p, i) => ({
         id: i, faction: p.faction, name: p.name, color: M.COLORS[i], human: i === o.human, level: p.ai || null,
         res: { ...M.START }, pop: 0, cap: 0, age: 0, tech: {}, out: false, wonderT: null,
-        stats: { made: 0, killed: 0, lost: 0, razed: 0, got: { food: 0, wood: 0, rock: 0, metal: 0 } }, warn: -99, alert: null
+        stats: { made: 0, killed: 0, lost: 0, razed: 0, got: { food: 0, wood: 0, rock: 0, metal: 0 } }, warn: -99, alert: null, debt: 0, bloom: 0, compute: 0
       }));
+      this.atmos = new M.Atmos(this); this.grid = new M.Grid(this); this.living = this.teams.some(t => t.faction === 'vorr');
       this.teams.forEach(t => this.restat(t));
       for (const n of this.map.nodes) this.addNode(n.kind, n.x, n.z, n);
       if (d) this.restore(d);
@@ -37,6 +38,7 @@
       if (o.human >= 0 && o.reveal === 'explored') this.vis.fill(1);
       if (!this.fogOn) this.vis.fill(2);
       this.teams.forEach((t, i) => { if (o.players[i].ai) t.ai = new M.AI(this, t, o.players[i].ai, d && d.teams[i].ai); });
+      this.grid.step(1e-6); // so power and air are right from the first moment
       this.hash(); // near() must work before the first step, e.g. right after loading
       this.look();
     }
@@ -87,20 +89,21 @@
     }
     addUnit(team, type, x, z) {
       const s = team < 0 ? U[type] : this.teams[team].st[type];
-      const u = { id: this.nid++, kind: 'u', team, type, x, z, px: x, pz: z, dir: this.rnd() * 6.28, pd: 0, hp: s.hp, cd: 0, order: { t: 'idle' }, q: [], path: null, pi: 0, gk: '', wait: 0, fail: 0, stuck: 0, lx: x, lz: z, an: 0, at: -9, carry: { res: null, n: 0 }, hx: x, hz: z };
+      const u = { id: this.nid++, kind: 'u', team, type, x, z, px: x, pz: z, dir: this.rnd() * 6.28, pd: 0, hp: s.hp, cd: 0, order: { t: 'idle' }, q: [], path: null, pi: 0, gk: '', wait: 0, fail: 0, stuck: 0, lx: x, lz: z, an: 0, at: -9, carry: { res: null, n: 0 }, hx: x, hz: z, air: M.AIR.tank, ready: 0 };
       u.pd = u.dir;
       this.ents.set(u.id, u); this.units.push(u);
       if (team >= 0) { this.teams[team].pop += s.pop; this.teams[team].stats.made++; }
       return u;
     }
     addBuilding(team, type, tx, tz, done) {
-      const d = B[type], s = d.size, b = { id: this.nid++, kind: 'b', team, type, tx, tz, size: s, x: tx + s / 2, z: tz + s / 2, hp: done ? d.hp : Math.max(20, d.hp * .05), max: d.hp, done: !!done, prog: done ? 1 : 0, nb: 0, queue: [], rally: null, cd: 0, at: -9, aim: 0, food: 0, seen: false, base: 0 };
+      const d = B[type], s = d.size, b = { id: this.nid++, kind: 'b', team, type, tx, tz, size: s, x: tx + s / 2, z: tz + s / 2, hp: done ? d.hp : Math.max(20, d.hp * .05), max: d.hp, done: !!done, prog: done ? 1 : 0, nb: 0, queue: [], rally: null, cd: 0, at: -9, aim: 0, food: 0, seen: false, base: 0, fed: type === 'hq' ? 1 : 0, eff: type === 'hq' ? 1 : M.EFF_MIN, store: 0, br: 0, net: -1 };
       let y = -99; for (let a = 0; a <= s; a++) for (let c = 0; c <= s; c++) y = Math.max(y, this.y(tx + a, tz + c));
       b.y = y; this.ents.set(b.id, b); this.blds.push(b);
       if (!d.flat) for (let a = 0; a < s; a++) for (let c = 0; c < s; c++) { const k = (tz + a) * this.N + tx + c; this.occ[k] = b.id; if (type === 'gate') this.gate[k] = team + 1; }
+      else for (let a = 0; a < s; a++) for (let c = 0; c < s; c++) this.pipe[(tz + a) * this.N + tx + c] = b.id;
       if (!d.flat) for (const u of this.units) if (u.x > tx - .1 && u.x < tx + s + .1 && u.z > tz - .1 && u.z < tz + s + .1 && !(type === 'gate' && u.team === team)) { const p = this.freeNear(u.x, u.z, u.team); u.x = u.px = p.x; u.z = u.pz = p.z; u.path = null; }
       if (type === 'farm' && done) b.food = d.food + this.teams[team].mod.farm;
-      this.recap(this.teams[team]);
+      this.recap(this.teams[team]); this.grid.dirty = true;
       return b;
     }
     recap(t) { let c = 0; for (const b of this.blds) if (b.team === t.id && b.done) c += B[b.type].pop || 0; t.cap = Math.min(M.POP_MAX, c); }
@@ -134,17 +137,16 @@
       if (tx < 2 || tz < 2 || tx + s > N - 2 || tz + s > N - 2) return false;
       let lo = 1e9, hi = -1e9;
       for (let a = 0; a < s; a++) for (let c = 0; c < s; c++) {
-        const k = (tz + a) * N + tx + c; if (this.map.block[k] || this.occ[k] || (vis && !this.vis[k])) return false;
+        const k = (tz + a) * N + tx + c; if (this.map.block[k] || this.occ[k] || this.pipe[k] || (vis && !this.vis[k])) return false;
       }
       for (let a = 0; a <= s; a++) for (let c = 0; c <= s; c++) { const y = this.y(tx + a, tz + c); lo = Math.min(lo, y); hi = Math.max(hi, y); }
       if (hi - lo > 1.3) return false;
-      for (const b of this.blds) if (b.type === 'farm' && tx < b.tx + b.size && tx + s > b.tx && tz < b.tz + b.size && tz + s > b.tz) return false;
       return true;
     }
     /** Pay for a foundation and send builders to it. */
     place(team, type, tx, tz, builders, queue) {
       const t = this.teams[team], d = B[type];
-      if (t.age < d.age || !this.canPlace(team, type, tx, tz) || !this.pay(t, d.cost)) return null;
+      if (t.age < d.age || !M.canBuild(t.faction, type) || !this.canPlace(team, type, tx, tz) || !this.pay(t, d.cost)) return null;
       const b = this.addBuilding(team, type, tx, tz, false);
       this.say('place', b.x, b.z, { team });
       for (const u of builders) this.give(u, { t: 'build', id: b.id }, queue);
@@ -154,8 +156,18 @@
     techsAt(b) { const t = this.teams[b.team]; return Object.keys(M.TECHS).filter(k => { const c = M.TECHS[k]; return c.at === b.type && !t.tech[k] && (!c.req || t.tech[c.req] === 1); }); }
     train(b, type) {
       const t = this.teams[b.team], d = U[type];
-      if (!b.done || t.age < d.age || b.queue.length >= 10 || !this.pay(t, d.cost)) return false;
+      if (!b.done || t.age < d.age || b.queue.length >= 10 || (d.unique && this.hasUnique(b.team, type)) || !this.pay(t, d.cost)) return false;
       b.queue.push({ k: 'unit', id: type, t: 0, total: d.time }); return true;
+    }
+    /** Super-units are one at a time, counting the one in production and a forked Ninth Vote. */
+    hasUnique(team, type) { return this.units.some(u => u.team === team && u.hp > 0 && (u.type === type || (type === 'ninth' && u.type === 'shard'))) || this.blds.some(b => b.team === team && b.queue.some(q => q.id === type)); }
+
+    // ------------------------------------------------------------ credit (Helion)
+    debtLimit(t) { return M.ECON.loan.limit(t.age); }
+    overdrawn(t) { return t.debt > this.debtLimit(t); }
+    borrow(t) {
+      if (t.faction !== 'terra' || t.debt >= this.debtLimit(t)) return false;
+      t.res.metal += M.ECON.loan.get; t.debt += M.ECON.loan.owe; return true;
     }
     research(b, id) {
       const t = this.teams[b.team], d = M.TECHS[id];
@@ -168,9 +180,11 @@
       t.aging = true; b.queue.push({ k: 'age', id: t.age + 1, t: 0, total: a.time }); return true;
     }
     trade(t, id) {
-      const d = M.TRADES.find(x => x.id === id); if (t.age < 1 || !this.pay(t, { [d.give]: d.n })) return false;
+      const d = M.TRADES.find(x => x.id === id); if (!this.canTrade(t) || !this.pay(t, { [d.give]: d.n })) return false;
       t.res[d.get] += d.m; return true;
     }
+    /** Headquarters trade from the second age; Helion's company store is open from the start. */
+    canTrade(t) { return t.age >= 1 || t.faction === 'terra'; }
     cancel(b, i) {
       const q = b.queue[i]; if (!q) return; const t = this.teams[b.team]; b.queue.splice(i, 1);
       if (q.k === 'unit') this.refund(t, U[q.id].cost);
@@ -214,7 +228,7 @@
       for (const u of us) {
         const w = U[u.type].role === 'worker';
         if (!e) { movers.push(u); continue; }
-        if (e.kind === 'r') { if (w) this.give(u, { t: 'gather', id: e.id, res: e.res, x: e.x, z: e.z }, queue); else movers.push(u); }
+        if (e.kind === 'r') { if (w && !(e.res === 'food' && this.teams[u.team].faction === 'quorum')) this.give(u, { t: 'gather', id: e.id, res: e.res, x: e.x, z: e.z }, queue); else movers.push(u); }
         else if (e.team === u.team) {
           if (e.kind === 'b' && w) {
             if (!e.done || (e.hp < e.max && !(e.type === 'farm'))) this.give(u, { t: 'build', id: e.id }, queue);
@@ -223,7 +237,7 @@
             else movers.push(u);
           } else if (e.kind === 'u' && w && e !== u && e.hp < this.stat(e).hp) this.give(u, { t: 'build', id: e.id }, queue);
           else movers.push(u);
-        } else if (U[e.type] && U[e.type].role === 'prey') { if (w) this.give(u, { t: 'hunt', id: e.id }, queue); else this.give(u, { t: 'attack', id: e.id }, queue); }
+        } else if (U[e.type] && U[e.type].role === 'prey') { if (w && this.teams[u.team].faction !== 'quorum') this.give(u, { t: 'hunt', id: e.id }, queue); else this.give(u, { t: 'attack', id: e.id }, queue); }
         else this.give(u, { t: 'attack', id: e.id }, queue);
       }
       this.move(movers, x, z, { queue });
@@ -231,7 +245,7 @@
 
     // ------------------------------------------------------------ main step
     step() {
-      this.tick++; this.time += DT; this.budget = 14000;
+      const day = this.atmos.sol; this.tick++; this.time += DT; this.budget = 14000;
       if (this.over) { for (const u of this.units) { u.px = u.x; u.pz = u.z; u.pd = u.dir; u.an = 0; } this.tickShots(); return; }
       this.hash();
       for (const b of this.blds) b.nb = 0;
@@ -239,13 +253,77 @@
       for (const u of this.units) if (u.hp > 0) this.tickUnit(u);
       this.separate();
       for (const b of this.blds) if (b.hp > 0) this.tickBuilding(b);
-      this.tickShots();
+      this.tickShots(); if (this.blasts.length) this.detonate();
       this.sweep();
       if (this.tick % 5 === 0) this.look();
       for (const t of this.teams) if (t.ai && !t.out && (this.tick + t.id * 7) % 20 === 0) t.ai.think();
       if (this.tick % 20 === 0) this.referee();
-      const s = this.storm; s.t -= DT;
-      if (s.t <= 0) { s.on = !s.on; s.t = s.on ? 32 : 210 + this.rnd() * 150; this.say('storm', 0, 0, { on: s.on }); }
+      this.atmos.step(DT);
+      if (this.tick % 20 === 0) { this.grid.step(1); this.upkeep(); }
+      if (this.living && this.tick % 40 === 0) this.grow(2);
+      if (this.atmos.sol !== day) { this.say('dawn', 0, 0, { sol: this.atmos.sol }); for (const t of this.teams) if (t.debt > 0) { t.debt *= M.ECON.loan.interest; if (t.human) this.say('interest', 0, 0, { debt: Math.round(t.debt) }); } }
+    }
+
+    /** Once a second: suit air, hard-light shields, Red Wind healing, forked minds. */
+    upkeep() {
+      const G = this, A = M.AIR;
+      for (const u of this.units) {
+        if (u.team < 0 || u.hp <= 0) continue; const s = this.stat(u);
+        if (s.role === 'worker' || s.role === 'melee' || s.role === 'ranged') u.air = this.grid.air(u.team, u.x, u.z) ? Math.min(A.tank, u.air + A.refill) : Math.max(0, u.air - 1);
+        if (s.f === 'quorum' && u.type !== 'shard' && u.hp < s.hp && u.hp > s.hp * .7 && this.time - (u.hurt || -99) > 6) u.hp = Math.min(s.hp, u.hp + 3);
+      }
+      for (const c of this.atmos.s.cells) this.near(c.x, c.z, c.r, u => { if (u.team === c.team) u.hp = Math.min(G.stat(u).hp, u.hp + M.ABILITIES.wind.heal); });
+      for (const u of this.units) if (u.type === 'shard' && u.hp > 0 && u.vote && this.time >= u.vote.until) this.merge(u);
+    }
+
+    // ------------------------------------------------------------ living ground (Covenant)
+    /** Spread bloom around Covenant buildings and pay for it. */
+    grow(dt) {
+      const N = this.N, m = this.bloom, E = M.ECON; m.fill(0); for (const [k, t] of this.burn) if (t <= this.time) this.burn.delete(k);
+      for (const t of this.teams) t.bloom = 0;
+      for (const b of this.blds) {
+        const t = this.teams[b.team]; if (t.faction !== 'vorr' || !b.done || B[b.type].cls === 'tube' || b.type === 'wall' || b.type === 'gate') continue;
+        b.br = Math.min(E.bloomR[b.type] || E.bloomR.default, b.br + dt / E.bloomEvery); const d = M.disc(b.br + b.size / 2), x = b.x | 0, z = b.z | 0;
+        for (let i = 0; i < d.length; i += 2) { const X = x + d[i], Z = z + d[i + 1]; if (X < 1 || Z < 1 || X >= N - 1 || Z >= N - 1) continue; const k = Z * N + X; if (!m[k] && !this.map.block[k] && !this.burn.has(k)) { m[k] = b.team + 1; t.bloom++; } }
+      }
+      for (const t of this.teams) if (t.bloom) { const f = E.bloom * Math.sqrt(t.bloom) * dt; t.res.food += f; t.stats.got.food += f; }
+    }
+    /** Explosions kill living ground for a while. */
+    scorch(x, z, r) { if (!this.living) return; const N = this.N, d = M.disc(r); x |= 0; z |= 0; for (let i = 0; i < d.length; i += 2) { const X = x + d[i], Z = z + d[i + 1]; if (X >= 0 && Z >= 0 && X < N && Z < N) { const k = Z * N + X; this.burn.set(k, this.time + M.ECON.burn); this.bloom[k] = 0; } } }
+
+    // ------------------------------------------------------------ super-unit abilities
+    ability(u) { return M.ABILITIES[U[u.type].ability]; }
+    /** Use a super-unit's ability. x, z only matter for aimed ones. */
+    cast(u, x, z) {
+      const a = this.ability(u), id = U[u.type].ability; if (!a || u.hp <= 0 || this.time < u.ready || u.order.t === 'cast' || (a.cost && !this.pay(this.teams[u.team], a.cost))) return false;
+      u.ready = this.time + a.cd;
+      if (id === 'driver') { this.give(u, { t: 'cast', x, z, w: a.wind }); this.say('charge', u.x, u.z, { team: u.team, id: u.id }); }
+      else if (id === 'wind') { this.atmos.call(u.x, u.z, a.r, a.dust, a.time, u.team); this.say('redwind', u.x, u.z, { team: u.team }); }
+      else if (id === 'fork') this.fork(u, a); else if (id === 'merge') this.merge(u);
+      return true;
+    }
+    fire(u, o) {
+      const a = M.ABILITIES.driver, l = Math.hypot(o.x - u.x, o.z - u.z) || 1, dx = (o.x - u.x) / l, dz = (o.z - u.z) / l, s = { atk: a.dmg, blast: 1, rng: 1 }, hit = new Set();
+      this.near(u.x + dx * a.len / 2, u.z + dz * a.len / 2, a.len / 2 + 2, e => {
+        if (!this.hostile(u.team, e.team)) return; const px = e.x - u.x, pz = e.z - u.z, f = px * dx + pz * dz, q = pz * dx - px * dz; if (f < 0 || f > a.len || Math.abs(q) > a.half + this.stat(e).r) return;
+        this.hit(e, u, s); if (e.hp > 0 && U[e.type].cls.includes('infantry')) { const k = Math.sign(q) || 1; e.fly = .9; e.vx = dx * 1.6 - dz * k * 2; e.vz = dz * 1.6 + dx * k * 2; e.path = null; }
+      });
+      for (let f = 1; f <= a.len; f += .4) for (const q of [-a.half, 0, a.half]) { const X = (u.x + dx * f - dz * q) | 0, Z = (u.z + dz * f + dx * q) | 0; if (X < 0 || Z < 0 || X >= this.N || Z >= this.N) continue; const k = Z * this.N + X; for (const id of [this.occ[k], this.pipe[k]]) { const e = id && this.ent(id); if (e && e.kind === 'b' && !hit.has(id)) { hit.add(id); this.hit(e, u, { atk: a.bld, blast: 1, rng: 1 }); } } if (!q) this.scorch(X, Z, 1); }
+      this.say('driver', u.x, u.z, { team: u.team, dx, dz, len: a.len });
+    }
+    fork(u, a) {
+      const vote = { id: u.id, until: this.time + a.time, ready: u.ready };
+      for (let i = 0; i < a.n; i++) { const w = u.dir + i / a.n * 6.283, p = this.freeNear(u.x + Math.cos(w) * 1.3, u.z + Math.sin(w) * 1.3, u.team), c = this.addUnit(u.team, 'shard', p.x, p.z); c.hp = u.hp / a.n; c.vote = vote; c.dir = c.pd = w; this.teams[u.team].stats.made--; }
+      u.hp = 0; u.gone = true; this.say('fork', u.x, u.z, { team: u.team, vote: u.id });
+    }
+    merge(u) {
+      const all = this.units.filter(e => e.type === 'shard' && e.hp > 0 && e.vote && e.vote.id === u.vote.id), hp = all.reduce((n, e) => n + e.hp, 0); for (const e of all) { e.hp = 0; e.gone = true; }
+      const n = this.addUnit(u.team, 'ninth', u.x, u.z); this.teams[u.team].stats.made--; n.hp = Math.min(this.stat(n).hp, hp); n.ready = u.vote.ready; n.dir = n.pd = u.dir; this.say('merge', u.x, u.z, { team: u.team, id: n.id });
+    }
+    /** A dying reactor hurts everyone near it. */
+    detonate() {
+      const R = M.REACTOR_BLAST, l = this.blasts; this.blasts = [];
+      for (const b of l) { this.near(b.x, b.z, R.r + 1, (e, d) => { e.hp -= R.dmg * (1 - .6 * Math.min(1, d / (R.r + 1))); e.hurt = this.time; }); for (const c of this.blds) if (c.hp > 0) { const d = this.rdist(b.x, b.z, c); if (d < R.r) { c.hp -= R.dmg * (1 - .6 * d / R.r); c.hurt = this.time; } } this.scorch(b.x, b.z, R.r + 1); }
     }
 
     hash() {
@@ -262,7 +340,7 @@
     /** Best enemy within r. Buildings are only considered when asked for. */
     acquire(u, r, withBuildings) {
       let best = null, bs = 1e9; const s = u.kind === 'b' ? B[u.type] : this.stat(u), minR = s.minR || 0;
-      if (this.storm.on) r *= .7;
+      r = Math.max(3, r * this.atmos.sight(u.x, u.z, u.team));
       this.near(u.x, u.z, r, (e, d) => {
         if (!this.hostile(u.team, e.team) || d < minR) return;
         const er = U[e.type].role; if (er === 'prey') return;
@@ -275,7 +353,7 @@
         let bb = null; bs = 1e9;
         for (const b of this.blds) {
           if (b.team === u.team || b.hp <= 0) continue; const d = this.rdist(u.x, u.z, b); if (d > r) continue;
-          const v = d + (b.type === 'wall' ? 7 : b.type === 'farm' ? 5 : b.type === 'tower' ? -2 : 0); if (v < bs) { bs = v; bb = b; }
+          const v = d + (b.type === 'wall' ? 7 : b.type === 'tube' ? 8 : b.type === 'farm' ? 5 : b.type === 'tower' ? -2 : 0); if (v < bs) { bs = v; bb = b; }
         }
         if (bb) best = bb;
       }
@@ -298,7 +376,7 @@
     }
     follow(u) {
       const s = this.stat(u), w = u.path[u.pi], dx = w[0] - u.x, dz = w[1] - u.z, d = Math.hypot(dx, dz), last = u.pi === u.path.length - 1;
-      let v = s.spd * DT * (this.storm.on && u.team >= 0 ? .88 : 1);
+      let v = s.spd * DT * this.atmos.speed(u.x, u.z, s.role, u.team) * (u.air > 0 ? 1 : M.AIR.slow);
       u.an = 1;
       if (d <= v || (!last && d < .3)) { if (last) { u.x = w[0]; u.z = w[1]; return true; } u.pi++; return false; }
       const want = Math.atan2(dx, dz), turn = M.angDiff(u.dir, want), rate = s.r > .4 ? .22 : .4;
@@ -336,6 +414,7 @@
     // ------------------------------------------------------------ unit behaviour
     tickUnit(u) {
       const s = this.stat(u), o = u.order, slot = (this.tick + u.id) % 8 === 0; u.an = 0; if (u.cd > 0) u.cd -= DT;
+      if (u.fly > 0) { u.fly -= DT; this.nudge(u, u.vx * DT, u.vz * DT); return; }
       switch (o.t) {
         case 'idle': {
           if (s.role === 'prey') { if (slot && this.rnd() < .012) { const p = { x: u.hx + this.rnd() * 5 - 2.5, z: u.hz + this.rnd() * 5 - 2.5 }; if (this.passAt(p.x, p.z, -1)) this.give(u, { t: 'graze', x: p.x, z: p.z }); } break; }
@@ -370,13 +449,14 @@
           const e = this.ent(o.id);
           if (!e || e.hp <= 0) { const c = this.nodes.find(n => n.node === 'carcass' && n.from === o.id) || this.findNode(u, 'food', u.x, u.z, 7); if (c) this.give(u, { t: 'gather', id: c.id, res: 'food', x: c.x, z: c.z }); else this.nextOrder(u); break; }
           const d = this.gap(u, e);
-          if (d < 3.2) { this.face(u, e.x, e.z); u.path = null; u.an = 2; if (u.cd <= 0) { u.cd = 1.1; u.at = this.time; this.shoot(u, e, { atk: 5, proj: this.teams[u.team].faction === 'terra' ? 'laser' : 'acid' }); } }
+          if (d < 3.2) { this.face(u, e.x, e.z); u.path = null; u.an = 2; if (u.cd <= 0) { u.cd = 1.1; u.at = this.time; this.shoot(u, e, { atk: 5, proj: M.SHOT[this.teams[u.team].faction] }); } }
           else if (this.go(u, { x0: e.x, z0: e.z, x1: e.x, z1: e.z, R: 2.6 }, 'h' + (e.x >> 1) + ',' + (e.z >> 1)) < 0) this.nextOrder(u);
           break;
         }
         case 'gather': this.tickGather(u, s, o); break;
         case 'drop': { const b = this.ent(o.id); if (!b || b.hp <= 0) { this.nextOrder(u); break; } if (this.rdist(u.x, u.z, b) < .85) { this.deposit(u); this.nextOrder(u); } else if (this.go(u, this.rect(b, .78), 'd' + b.id) < 0) this.nextOrder(u); break; }
         case 'build': this.tickBuild(u, s, o); break;
+        case 'cast': this.face(u, o.x, o.z); u.an = 2; if ((o.w -= DT) <= 0) { this.fire(u, o); u.at = this.time; this.nextOrder(u); } break;
       }
     }
     rect(b, R) { const s = b.size || 1; return { x0: b.tx, z0: b.tz, x1: b.tx + s, z1: b.tz + s, R }; }
@@ -390,7 +470,7 @@
       if (s.minR && d < s.minR) return false;
       if (d <= reach) {
         u.path = null; u.gk = ''; this.face(u, e.x, e.z); u.an = 2;
-        if (u.cd <= 0) { u.cd = s.rof; u.at = this.time; if (s.rng) this.shoot(u, e, s); else { this.say('melee', e.x, e.z, { u: u.id, big: s.role === 'titan' || s.role === 'heavy', team: u.team }); this.hit(e, u, s); if (s.splash) this.splash(e.x, e.z, s.splash, u, s, e.id, .6); } }
+        if (u.cd <= 0) { u.cd = s.rof * (u.air > 0 ? 1 : M.AIR.rof); u.at = this.time; if (s.rng) this.shoot(u, e, s); else { this.say('melee', e.x, e.z, { u: u.id, big: s.role === 'titan' || s.role === 'heavy', team: u.team }); this.hit(e, u, s); if (s.splash) this.splash(e.x, e.z, s.splash, u, s, e.id, .6); } }
         return true;
       }
       if (still) return false;
@@ -403,17 +483,17 @@
 
     shoot(u, e, s) {
       const top = u.kind === 'b' ? u.y + B[u.type].h * .92 : this.y(u.x, u.z) + (U[u.type].h * .62), a = u.kind === 'b' ? 0 : u.dir;
-      const vorr = u.team >= 0 && this.teams[u.team].faction === 'vorr', proj = u.kind === 'b' && vorr ? 'acid' : s.proj, blast = !!s.blast;
+      const proj = u.kind === 'b' ? M.SHOT[this.teams[u.team].faction] : s.proj, blast = !!s.blast;
       const p = { id: this.nid++, proj, x: u.x + Math.sin(a) * .4, z: u.z + Math.cos(a) * .4, y: top, tid: blast ? 0 : e.id, tx: e.x, tz: e.z, ty: this.y(e.x, e.z) + .5, src: u.id, team: u.team, s, st: u.type, sk: u.kind, t: 0 };
       if (blast && e.kind === 'u' && e.path) { p.tx += (this.rnd() - .5) * 1.6; p.tz += (this.rnd() - .5) * 1.6; }
-      p.sx = p.x; p.sz = p.z; p.sy = p.y; const v = { laser: 26, shell: 20, acid: 11, bomb: 7.5, boulder: 7 }[proj] || 20; p.dur = Math.max(.05, Math.hypot(p.tx - p.x, p.tz - p.z) / v);
+      p.sx = p.x; p.sz = p.z; p.sy = p.y; const v = { laser: 26, shell: 20, acid: 11, bomb: 7.5, boulder: 7, orb: 7.5, rail: 42, arc: 24 }[proj] || 20; p.dur = Math.max(.05, Math.hypot(p.tx - p.x, p.tz - p.z) / v);
       this.shots.push(p); this.say('shot', p.x, p.z, { proj, team: u.team, y: top });
     }
     tickShots() {
       for (const p of this.shots) {
         p.t += DT; const e = p.tid && this.ent(p.tid); if (e) { p.tx = e.x; p.tz = e.z; }
         if (p.t < p.dur) continue;
-        p.done = true; this.say('impact', p.tx, p.tz, { proj: p.proj });
+        p.done = true; this.say('impact', p.tx, p.tz, { proj: p.proj, dx: p.tx - p.sx, dz: p.tz - p.sz }); if (p.s.blast || p.s.splash >= 1) this.scorch(p.tx, p.tz, p.s.splash * .7);
         const u = this.ent(p.src) || { id: 0, team: p.team, type: p.st, kind: p.sk, x: p.sx, z: p.sz };
         if (e && e.hp > 0) this.hit(e, u, p.s);
         if (p.s.splash) this.splash(p.tx, p.tz, p.s.splash, u, p.s, p.tid, p.s.blast ? 1 : .5);
@@ -426,11 +506,11 @@
     }
     hit(e, u, s, k = 1) {
       if (e.hp <= 0 || !this.hostile(u.team, e.team)) return;
-      const es = e.kind === 'b' ? M.BUILD_ARM : this.stat(e), cls = e.kind === 'b' ? ['building'] : es.cls; let d = s.atk;
+      const es = e.kind === 'b' ? M.BUILD_ARM : this.stat(e), cls = e.kind === 'b' ? (B[e.type].cls ? ['building', B[e.type].cls] : ['building']) : es.cls; let d = s.atk;
       if (s.bonus) for (const c of cls) d += s.bonus[c] || 0;
       if (!s.blast) d -= s.rng || s.proj ? es.prc : es.arm;
       if (e.kind === 'u' && u.kind) { const dy = this.y(u.x, u.z) - this.y(e.x, e.z); if (dy > .7) d *= 1.25; else if (dy < -.7) d *= .8; }
-      e.hp -= Math.max(1, d) * k; e.hurt = this.time;
+      e.hp -= Math.max(1, d) * k; e.hurt = this.time; e.hdx = e.x - u.x; e.hdz = e.z - u.z;
       if (e.hp <= 0 && !e.killer) { e.killer = u.team; if (u.team >= 0) this.teams[u.team].stats[e.kind === 'b' ? 'razed' : 'killed'] += 1; }
       // reactions
       if (e.team >= 0) {
@@ -467,6 +547,7 @@
     }
     deposit(u) {
       const c = u.carry, t = this.teams[u.team]; if (c.n <= 0) return;
+      if (c.res === 'metal' && t.debt > 0) { const pay = Math.min(t.debt, c.n * M.ECON.loan.garnish); t.debt -= pay; t.res.metal -= pay; if (t.debt < .5) { t.debt = 0; if (t.human) this.say('paid', 0, 0); } }
       t.res[c.res] += c.n; t.stats.got[c.res] += c.n; this.say('drop', u.x, u.z, { team: u.team, res: c.res, n: Math.round(c.n) }); c.n = 0;
     }
     farmer(b, me) { for (const u of this.units) if (u.id !== me && u.team === b.team && u.order.t === 'gather' && u.order.id === b.id && u.hp > 0) return u; return null; }
@@ -529,7 +610,7 @@
       }
     }
     finish(b) {
-      b.done = true; b.prog = 1; const t = this.teams[b.team]; this.recap(t);
+      b.done = true; b.prog = 1; const t = this.teams[b.team]; this.recap(t); this.grid.dirty = true;
       if (b.type === 'farm') b.food = B.farm.food + t.mod.farm;
       if (b.type === 'wonder') { t.wonderT = M.WONDER_TIME; this.say('wonder', b.x, b.z, { team: b.team }); }
       this.say('built', b.x, b.z, { team: b.team, what: this.bname(b), b: b.id });
@@ -550,13 +631,13 @@
       if (!b.done) return; const d = B[b.type], t = this.teams[b.team], q = b.queue[0];
       if (d.rng) {
         const s = b.sc && b.sm === t.mod ? b.sc : (b.sm = t.mod, b.sc = { atk: d.atk + t.mod.towerAtk, rng: d.rng + t.mod.towerRng, proj: d.proj, bonus: d.bonus, rof: d.rof });
-        if (b.cd > 0) b.cd -= DT; let e = b.tgt && this.ent(b.tgt);
+        if (b.cd > 0) b.cd -= DT * b.eff; let e = b.tgt && this.ent(b.tgt);
         if (!e || e.hp <= 0 || this.gap(b, e) > s.rng + b.size / 2 || !this.seenBy(b.team, e)) { b.tgt = 0; e = (this.tick + b.id) % 8 === 0 ? this.acquire(b, s.rng + b.size / 2) : null; if (e) b.tgt = e.id; }
         if (e) { b.aim = Math.atan2(e.x - b.x, e.z - b.z); if (b.cd <= 0) { b.cd = s.rof; b.at = this.time; this.shoot(b, e, s); } }
       }
       if (!q) return;
       if (q.k === 'unit' && q.t === 0 && t.pop + U[q.id].pop > t.cap) { if (t.human && !b.capped) this.say('cap', b.x, b.z); b.capped = true; return; }
-      b.capped = false; q.t += DT;
+      b.capped = false; q.t += DT * b.eff;
       if (q.t < q.total) return;
       if (q.k === 'unit') {
         if (t.pop + U[q.id].pop > t.cap) { q.t = q.total; return; }
@@ -573,7 +654,7 @@
     sweep() {
       let dead = false;
       for (const u of this.units) if (u.hp <= 0) {
-        dead = true; this.ents.delete(u.id); const s = U[u.type];
+        dead = true; this.ents.delete(u.id); const s = U[u.type]; if (u.gone) { this.teams[u.team].pop -= s.pop; continue; }
         this.say('die', u.x, u.z, { unit: u.type, team: u.team, dir: u.dir, vis: this.seen(u) });
         if (u.team >= 0) { const t = this.teams[u.team]; t.pop -= s.pop; t.stats.lost++; }
         if (s.food) { const c = this.addNode('carcass', u.x, u.z, { amt: s.food, rot: u.dir }); c.from = u.id; }
@@ -586,9 +667,11 @@
         while (b.queue.length) this.cancel(b, 0);
         if (!B[b.type].flat) for (let a = 0; a < b.size; a++) for (let c = 0; c < b.size; c++) { const k = (b.tz + a) * this.N + b.tx + c; this.occ[k] = 0; this.gate[k] = 0; }
         if (b.type === 'wonder' && b.done) { t.wonderT = null; this.say('wonderlost', b.x, b.z, { team: b.team }); }
+        if (B[b.type].flat) for (let a = 0; a < b.size; a++) for (let c = 0; c < b.size; c++) this.pipe[(b.tz + a) * this.N + b.tx + c] = 0;
+        if (b.type === 'reactor' && b.done && !b.self) this.blasts.push({ x: b.x, z: b.z }); if (b.size > 2) this.scorch(b.x, b.z, b.size * .7);
         this.say('raze', b.x, b.z, { b: b.type, team: b.team, size: b.size, vis: this.seen(b) || b.seen });
       }
-      if (gone) { this.blds = this.blds.filter(b => b.hp > 0); this.teams.forEach(t => this.recap(t)); }
+      if (gone) { this.grid.dirty = true; this.blds = this.blds.filter(b => b.hp > 0); this.teams.forEach(t => this.recap(t)); }
       if (this.tick % 10 === 0) {
         let spent = false; for (const n of this.nodes) { n.g = 0; if (n.amt <= 0) { spent = true; if (n.node === 'tree') this.say('felled', n.x, n.z, { sp: n.sp, rot: n.rot, sc: n.sc, id: n.id }); this.ents.delete(n.id); if (n.node !== 'carcass') this.occ[n.tz * this.N + n.tx] = 0; } }
         if (spent) { this.nodes = this.nodes.filter(n => n.amt > 0); this.nodesDirty = true; }
@@ -600,9 +683,9 @@
       if (!this.fogOn) { for (const b of this.blds) b.seen = true; return; }
       const v = this.vis, N = this.N, me = this.o.human; for (let i = 0; i < v.length; i++) if (v[i] === 2) v[i] = 1;
       const open = (x, z, r) => { const d = M.disc(r); x |= 0; z |= 0; for (let i = 0; i < d.length; i += 2) { const X = x + d[i], Z = z + d[i + 1]; if (X >= 0 && Z >= 0 && X < N && Z < N) v[Z * N + X] = 2; } };
-      const k = this.storm.on ? .65 : 1;
-      for (const u of this.units) if (u.team === me) open(u.x, u.z, this.stat(u).sight * k);
-      for (const b of this.blds) if (b.team === me) open(b.x, b.z, b.done ? (B[b.type].sight + b.size / 2) * k : 2);
+      const k = (e, r) => Math.max(3, r * this.atmos.sight(e.x, e.z, me));
+      for (const u of this.units) if (u.team === me) open(u.x, u.z, k(u, this.stat(u).sight));
+      for (const b of this.blds) if (b.team === me) open(b.x, b.z, b.done && B[b.type].cls !== 'tube' ? k(b, B[b.type].sight + b.size / 2) : 2);
       for (const b of this.blds) if (!b.seen && (b.team === me || this.near4(b))) b.seen = true;
     }
     near4(b) { const v = this.vis, N = this.N; for (let a = 0; a < b.size; a++) for (let c = 0; c < b.size; c++) if (v[(b.tz + a) * N + b.tx + c] === 2) return true; return false; }
@@ -610,7 +693,7 @@
       for (const t of this.teams) if (!t.out) {
         const alive = this.blds.some(b => b.team === t.id && (b.type === 'hq' || b.type === 'barracks' || b.type === 'factory')) || this.units.some(u => u.team === t.id && U[u.type].role === 'worker');
         if (!alive) { t.out = true; this.say('fallen', 0, 0, { team: t.id }); for (const u of this.units) if (u.team === t.id) { u.hp = 0; u.self = true; } for (const b of this.blds) if (b.team === t.id) b.hp = 0; }
-        else if (t.wonderT !== null) { t.wonderT -= 1; if (t.wonderT <= 0) this.end(t.id, 'wonder'); }
+        else if (t.wonderT !== null) { const w = this.blds.find(b => b.team === t.id && b.type === 'wonder' && b.done); t.wonderT -= w ? w.eff : 1; if (t.wonderT <= 0) this.end(t.id, 'wonder'); }
       }
       const left = this.teams.filter(t => !t.out);
       if (this.over) return;
@@ -625,24 +708,24 @@
       const r1 = v => Math.round(v * 100) / 100, first = this.map.nodes.length;
       const rle = []; let c = this.vis[0], n = 0; for (const v of this.vis) { const w = v ? 1 : 0; if (w === (c ? 1 : 0)) n++; else { rle.push(n); n = 1; c = w; } } rle.push(n);
       return {
-        v: 1, o: this.o, time: r1(this.time), tick: this.tick, nid: this.nid, storm: this.storm, fog: [this.vis[0] ? 1 : 0, rle],
+        v: 2, o: this.o, time: r1(this.time), tick: this.tick, nid: this.nid, storm: this.atmos.s, burn: [...this.burn].map(([k, t]) => [k, r1(t)]), fog: [this.vis[0] ? 1 : 0, rle],
         nodes: this.nodes.filter(x => x.id <= first).map(x => [x.id, r1(x.amt)]), extra: this.nodes.filter(x => x.id > first).map(x => ({ id: x.id, node: x.node, x: r1(x.x), z: r1(x.z), amt: r1(x.amt), max: x.max, rot: r1(x.rot) })),
-        units: this.units.map(u => ({ id: u.id, team: u.team, type: u.type, x: r1(u.x), z: r1(u.z), dir: r1(u.dir), hp: r1(u.hp), order: u.order, q: u.q, carry: { res: u.carry.res, n: r1(u.carry.n) }, hx: r1(u.hx), hz: r1(u.hz) })),
-        blds: this.blds.map(b => ({ id: b.id, team: b.team, type: b.type, tx: b.tx, tz: b.tz, hp: r1(b.hp), done: b.done, prog: b.prog, queue: b.queue, rally: b.rally, food: r1(b.food), seen: b.seen })),
-        teams: this.teams.map(t => ({ res: t.res, age: t.age, tech: t.tech, aging: t.aging, out: t.out, wonderT: t.wonderT, stats: t.stats, ai: t.ai ? t.ai.save() : null }))
+        units: this.units.map(u => ({ id: u.id, team: u.team, type: u.type, x: r1(u.x), z: r1(u.z), dir: r1(u.dir), hp: r1(u.hp), order: u.order, q: u.q, carry: { res: u.carry.res, n: r1(u.carry.n) }, hx: r1(u.hx), hz: r1(u.hz), air: u.air, ready: r1(u.ready), vote: u.vote })),
+        blds: this.blds.map(b => ({ id: b.id, team: b.team, type: b.type, tx: b.tx, tz: b.tz, hp: r1(b.hp), done: b.done, prog: b.prog, queue: b.queue, rally: b.rally, food: r1(b.food), seen: b.seen, store: r1(b.store), br: r1(b.br) })),
+        teams: this.teams.map(t => ({ res: t.res, age: t.age, tech: t.tech, aging: t.aging, out: t.out, wonderT: t.wonderT, stats: t.stats, debt: t.debt, ai: t.ai ? t.ai.save() : null }))
       };
     }
     restore(d) {
-      this.time = d.time; this.tick = d.tick; this.storm = d.storm;
+      this.time = d.time; this.tick = d.tick; this.atmos = new M.Atmos(this, d.storm); this.burn = new Map(d.burn);
       this.nid = d.nid + 100000; // temporary ids must not collide with saved ones
       const keep = new Map(d.nodes);
       for (const n of this.nodes) if (keep.has(n.id)) n.amt = keep.get(n.id); else { this.ents.delete(n.id); this.occ[n.tz * this.N + n.tx] = 0; }
       this.nodes = this.nodes.filter(n => keep.has(n.id));
-      d.teams.forEach((s, i) => { const t = this.teams[i]; t.res = s.res; t.age = s.age; t.tech = s.tech; t.aging = s.aging; t.out = s.out; t.wonderT = s.wonderT; this.restat(t); });
+      d.teams.forEach((s, i) => { const t = this.teams[i]; t.res = s.res; t.age = s.age; t.tech = s.tech; t.aging = s.aging; t.out = s.out; t.wonderT = s.wonderT; t.debt = s.debt; this.restat(t); });
       const as = (e, id) => { this.ents.delete(e.id); e.id = id; this.ents.set(id, e); };
       for (const n of d.extra) { const e = this.addNode(n.node, n.x, n.z, { amt: n.amt, rot: n.rot }); e.max = n.max; as(e, n.id); }
-      for (const b of d.blds) { const e = this.addBuilding(b.team, b.type, b.tx, b.tz, b.done); as(e, b.id); Object.assign(e, { hp: b.hp, prog: b.prog, queue: b.queue, rally: b.rally, food: b.food, seen: b.seen }); if (!B[b.type].flat) for (let a = 0; a < e.size; a++) for (let c = 0; c < e.size; c++) this.occ[(e.tz + a) * this.N + e.tx + c] = e.id; }
-      for (const u of d.units) { const e = this.addUnit(u.team, u.type, u.x, u.z); as(e, u.id); Object.assign(e, { dir: u.dir, pd: u.dir, hp: u.hp, order: u.order, q: u.q, carry: u.carry, hx: u.hx, hz: u.hz }); }
+      for (const b of d.blds) { const e = this.addBuilding(b.team, b.type, b.tx, b.tz, b.done); as(e, b.id); Object.assign(e, { hp: b.hp, prog: b.prog, queue: b.queue, rally: b.rally, food: b.food, seen: b.seen, store: b.store, br: b.br }); const own = B[b.type].flat ? this.pipe : this.occ; for (let a = 0; a < e.size; a++) for (let c = 0; c < e.size; c++) own[(e.tz + a) * this.N + e.tx + c] = e.id; }
+      for (const u of d.units) { const e = this.addUnit(u.team, u.type, u.x, u.z); as(e, u.id); Object.assign(e, { dir: u.dir, pd: u.dir, hp: u.hp, order: u.order, q: u.q, carry: u.carry, hx: u.hx, hz: u.hz, air: u.air, ready: u.ready, vote: u.vote }); }
       d.teams.forEach((s, i) => { this.teams[i].stats = s.stats; });
       let v = d.fog[0], k = 0; for (const n of d.fog[1]) { for (let i = 0; i < n; i++) this.vis[k++] = v; v = v ? 0 : 1; }
       this.nid = d.nid;

@@ -2,7 +2,7 @@
    One part at a time:  node test/sim.test.js maps   |   node test/sim.test.js match 3 [-v]
    Plays full AI-vs-AI matches with no graphics and verifies the simulation stays sane. */
 const path = require('path');
-for (const f of ['util', 'data', 'path', 'map', 'sim', 'ai']) require(path.join(__dirname, '..', 'js', f + '.js'));
+for (const f of ['util', 'data', 'path', 'map', 'atmos', 'grid', 'sim', 'ai']) require(path.join(__dirname, '..', 'js', f + '.js'));
 const M = globalThis.MARS, assert = require('assert');
 const part = process.argv[2] || 'maps', only = +process.argv[3] || 0, verbose = process.argv.includes('-v');
 
@@ -30,7 +30,7 @@ if (part === 'maps') console.log('maps ok');
 // 2. full matches
 if (part === 'match') {
   const r = only;
-  const f = r % 2 ? ['vorr', 'terra'] : ['terra', 'vorr'], level = ['normal', 'hard', 'easy'][r % 3];
+  const f = [['terra', 'vorr'], ['vorr', 'quorum'], ['quorum', 'terra'], ['vorr', 'terra'], ['quorum', 'vorr'], ['terra', 'quorum']][r % 6], level = ['normal', 'hard', 'hard', 'easy', 'normal', 'normal', 'hard'][r % 7];
   let G = new M.Game({ size: 100, seed: 1000 + r * 37, human: -1, players: f.map((x, i) => ({ faction: x, ai: level, name: x + i })) });
   let worst = 0, total = 0, n = 0; const ages = {};
   while (!G.over && G.time < 3600) {
